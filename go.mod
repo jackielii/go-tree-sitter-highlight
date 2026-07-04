@@ -1,4 +1,4 @@
-module go.gopad.dev/go-tree-sitter-highlight
+module github.com/jackielii/go-tree-sitter-highlight
 
 go 1.23
 

@@ -117,7 +117,14 @@ func newIterLayers(
 
 					languageName, contentNode, includeChildren := injectionForMatch(config, parentName, config.CombinedInjectionsQuery, *match, source)
 
-					if languageName == "" {
+					// PATCHED (jackieli.dev fork): upstream had this
+					// condition inverted (`== ""`), so a resolved language
+					// name (e.g. "javascript" for <script>) was never
+					// actually recorded — it only "recorded" the empty
+					// string, which is what the zero value already was.
+					// That silently made every combined injection
+					// (<script>, <style>, js`...`, css`...`) a no-op.
+					if languageName != "" {
 						injectionsByPatternIndex[match.PatternIndex].languageName = languageName
 					}
 					if contentNode != nil {
@@ -143,46 +150,61 @@ func newIterLayers(
 				}
 			}
 
+			// PATCHED (jackieli.dev fork): upstream did `continue` here, which
+			// jumps back to the top of this `for {}` without ever popping the
+			// next item off `queue` (that happens at the bottom of the loop
+			// body, below). Since `config`/`ranges` are unchanged, a config
+			// whose query has zero captures over its range — e.g. an injected
+			// Go layer over an empty `parameter_list` like `()` — reparses the
+			// exact same input forever. We just skip appending the (useless,
+			// capture-less) layer instead, and let control fall through to the
+			// existing queue-draining logic below so the next queued injection
+			// still gets processed.
 			queryCaptures := newQueryCapturesIter(cursor.Captures(config.Query, tree.RootNode(), source))
-			if _, _, ok := queryCaptures.Peek(); !ok {
-				continue
-			}
-
-			result = append(result, &iterLayer{
-				Tree:              tree,
-				Cursor:            cursor,
-				Config:            config,
-				HighlightEndStack: nil,
-				ScopeStack: []localScope{
-					{
-						Inherits: false,
-						Range: tree_sitter.Range{
-							StartByte: 0,
-							StartPoint: tree_sitter.Point{
-								Row:    0,
-								Column: 0,
+			if _, _, ok := queryCaptures.Peek(); ok {
+				result = append(result, &iterLayer{
+					Tree:              tree,
+					Cursor:            cursor,
+					Config:            config,
+					HighlightEndStack: nil,
+					ScopeStack: []localScope{
+						{
+							Inherits: false,
+							Range: tree_sitter.Range{
+								StartByte: 0,
+								StartPoint: tree_sitter.Point{
+									Row:    0,
+									Column: 0,
+								},
+								EndByte: ^uint(0),
+								EndPoint: tree_sitter.Point{
+									Row:    ^uint(0),
+									Column: ^uint(0),
+								},
 							},
-							EndByte: ^uint(0),
-							EndPoint: tree_sitter.Point{
-								Row:    ^uint(0),
-								Column: ^uint(0),
-							},
+							LocalDefs: nil,
 						},
-						LocalDefs: nil,
 					},
-				},
-				Captures: queryCaptures,
-				Ranges:   ranges,
-				Depth:    depth,
-			})
+					Captures: queryCaptures,
+					Ranges:   ranges,
+					Depth:    depth,
+				})
+			}
 		}
 
 		if len(queue) == 0 {
 			break
 		}
 
+		// PATCHED (jackieli.dev fork): upstream wrote
+		// `append(queue, queue[1:]...)`, which appends queue's own tail back
+		// onto itself instead of dropping the just-consumed front item — the
+		// queue never shrinks (it roughly doubles each iteration), so any
+		// combined injection (<script>, <style>, js`...`, css`...`) that
+		// enqueues work here reprocesses the same item forever and grows
+		// without bound. The fix is the obvious "pop the front" op.
 		var next highlightQueueItem
-		next, queue = queue[0], append(queue, queue[1:]...)
+		next, queue = queue[0], queue[1:]
 
 		config = next.config
 		depth = next.depth
